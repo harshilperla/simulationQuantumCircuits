@@ -1,0 +1,158 @@
+!pip install qiskit qiskit-aer pylatexenc --quiet
+
+import math
+import random
+import itertools
+from qiskit import QuantumCircuit, ClassicalRegister, QuantumRegister, transpile
+from qiskit_aer import Aer
+from qiskit.visualization import plot_histogram
+from IPython.display import display
+
+# Classical function to find the period r of x modulo N by brute force
+def find_period_classical(x, N):
+    n = 1
+    t = x
+    while t != 1:
+        t *= x
+        t %= N
+        n += 1
+    return n
+
+# Sieve of Eratosthenes generator for primes
+def sieve():
+    D = {}
+    yield 2
+    for q in itertools.islice(itertools.count(3), 0, None, 2):
+        p = D.pop(q, None)
+        if p is None:
+            D[q*q] = q
+            yield q
+        else:
+            x = p + q
+            while x in D or not (x & 1):
+                x += p
+            D[x] = p
+
+# Returns a list of primes smaller than n using the sieve generator
+def get_primes_sieve(n):
+    return list(itertools.takewhile(lambda p: p < n, sieve()))
+
+# Generates a semiprime by multiplying two random primes less than n
+def get_semiprime(n):
+    primes = get_primes_sieve(n)
+    l = len(primes)
+    p = primes[random.randrange(l)]
+    q = primes[random.randrange(l)]
+    return p * q
+
+# Classical simulation of Shor's algorithm factoring attempt using period finding
+def shors_algorithm_classical(N):
+    x = random.randint(0, N)
+    if math.gcd(x, N) != 1:
+        # If gcd is not 1, we found a factor trivially
+        return x, 0, math.gcd(x, N), N / math.gcd(x, N)
+
+    r = find_period_classical(x, N)
+    while r % 2 != 0:
+        r = find_period_classical(x, N)
+
+    # Compute factors based on period r found
+    p = math.gcd(x ** int(r / 2) + 1, N)
+    q = math.gcd(x ** int(r / 2) - 1, N)
+    return x, r, p, q
+
+# Builds modular exponentiation part of quantum circuit for a^x mod 15
+def circuit_amod15(qc, qr, a):
+    if a == 2:
+        # Controlled swaps and CNOTs to represent modular multiplication by 2
+        qc.cswap(qr[4], qr[3], qr[2])
+        qc.cswap(qr[4], qr[2], qr[1])
+        qc.cswap(qr[4], qr[1], qr[0])
+    elif a == 7:
+        # Controlled operations for modular multiplication by 7
+        qc.cswap(qr[4], qr[1], qr[0])
+        qc.cswap(qr[4], qr[2], qr[1])
+        qc.cswap(qr[4], qr[3], qr[2])
+        qc.cx(qr[4], qr[3])
+        qc.cx(qr[4], qr[2])
+        qc.cx(qr[4], qr[1])
+        qc.cx(qr[4], qr[0])
+    elif a == 8:
+        # Modular multiplication by 8 swaps
+        qc.cswap(qr[4], qr[1], qr[0])
+        qc.cswap(qr[4], qr[2], qr[1])
+        qc.cswap(qr[4], qr[3], qr[2])
+    elif a == 11:
+        # Modular multiplication by 11 controlled swaps and CNOTs
+        qc.cswap(qr[4], qr[2], qr[0])
+        qc.cswap(qr[4], qr[3], qr[1])
+        qc.cx(qr[4], qr[3])
+        qc.cx(qr[4], qr[2])
+        qc.cx(qr[4], qr[1])
+        qc.cx(qr[4], qr[0])
+    elif a == 13:
+        # Modular multiplication by 13 swaps and CNOTs
+        qc.cswap(qr[4], qr[3], qr[2])
+        qc.cswap(qr[4], qr[2], qr[1])
+        qc.cswap(qr[4], qr[1], qr[0])
+        qc.cx(qr[4], qr[3])
+        qc.cx(qr[4], qr[2])
+        qc.cx(qr[4], qr[1])
+        qc.cx(qr[4], qr[0])
+
+# Constructs the main quantum circuit portion for period finding
+def circuit_aperiod15(qc, qr, cr, a):
+    qc.x(qr[0])  # Initialize q[0] to |1> (sets up initial state)
+
+    # Apply Hadamard to qubit 4 twice (redundant but keeps structure)
+    qc.h(qr[4])
+    qc.h(qr[4])
+    # Measure and reset qubit 4
+    qc.measure(qr[4], cr[0])
+    qc.reset(qr[4])
+
+    # Put qubit 4 into superposition again
+    qc.h(qr[4])
+    # Controlled NOT gates from qubit 4 to qubits 2 and 0
+    qc.cx(qr[4], qr[2])
+    qc.cx(qr[4], qr[0])
+
+    # Measure and reset qubit 4 again
+    qc.h(qr[4])
+    qc.measure(qr[4], cr[1])
+    qc.reset(qr[4])
+
+    # Put qubit 4 in superposition and apply modular exponentiation controlled by qubit 4
+    qc.h(qr[4])
+    circuit_amod15(qc, qr, a)
+
+    # Final Hadamard and measurement on qubit 4 to extract phase info
+    qc.h(qr[4])
+    qc.measure(qr[4], cr[2])
+
+# Setup quantum and classical registers with 5 qubits and 3 classical bits
+q = QuantumRegister(5, "q")
+c = ClassicalRegister(3, "c")
+shor = QuantumCircuit(q, c)
+
+# Build the circuit using a = 7 for modular exponentiation
+circuit_aperiod15(shor, q, c, a=7)
+
+# Print circuit diagram in text format
+print(shor.draw(output="text"))
+
+# Select the Aer simulator backend (classical quantum circuit simulator)
+backend = Aer.get_backend("qasm_simulator")
+
+# Compile and optimize the quantum circuit for the simulator
+compiled = transpile(shor, backend)
+
+# Run the circuit 2048 times to get statistics
+job = backend.run(compiled, shots=2048)
+result = job.result()
+
+# Get counts (measurement outcomes) from results
+counts = result.get_counts()
+
+# Plot a histogram of the measurement results
+plot_histogram(counts)
